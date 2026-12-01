@@ -1,4 +1,4 @@
-import type { Response } from "express";
+import type { Request, Response } from "express";
 import { db } from "./db";
 import type { Order, Product, Status } from "./types";
 
@@ -74,6 +74,20 @@ function send(client: Client, event: ServerEvent): void {
 
 export function sendOrderState(client: Client, order: Order, lastEventId: number): void {
   write(client, "order-state", { order }, lastEventId);
+}
+
+export function lastEventIdOf(req: Request): number | null {
+  const header = req.get("Last-Event-ID");
+  const id = Number(header);
+  return header !== undefined && Number.isInteger(id) && id >= 0 ? id : null;
+}
+
+export function replay(client: Client, events: ServerEvent[], afterId: number): number {
+  const missed = events.filter((event) => event.id > afterId && accepts(client, event));
+  for (const event of missed) {
+    send(client, event);
+  }
+  return missed.length;
 }
 
 export async function publish(draft: EventDraft): Promise<ServerEvent> {

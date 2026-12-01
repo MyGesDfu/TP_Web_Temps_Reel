@@ -2,7 +2,7 @@ import { Router } from "express";
 import { exclusive, findOrder, findProduct, findUser, getOrders, getProducts, getUsers } from "./db";
 import { HttpError } from "./errors";
 import { changeStatus, createOrder } from "./orders";
-import { getEvents, openStream, sendOrderState, subscriberCount } from "./sse";
+import { getEvents, lastEventIdOf, openStream, replay, sendOrderState, subscriberCount } from "./sse";
 import { parseId, parseOrderInput, parseStatusInput } from "./validation";
 
 export const api = Router();
@@ -61,18 +61,31 @@ api.patch("/orders/:id", async (req, res) => {
   res.json(await changeStatus(id, target));
 });
 
-api.get("/events", (_req, res) => {
-  openStream(res);
+api.get("/events", async (req, res) => {
+  const lastEventId = lastEventIdOf(req);
+  await exclusive(async () => {
+    const events = await getEvents();
+    const client = openStream(res);
+    if (lastEventId !== null) {
+      replay(client, events, lastEventId);
+    }
+  });
 });
 
 api.get("/orders/:id/events", async (req, res) => {
   const id = parseId(req.params.id);
+  const lastEventId = lastEventIdOf(req);
   await exclusive(async () => {
     const order = await findOrder(id);
     if (!order) {
       throw new HttpError(404, `Commande ${id} introuvable`);
     }
-    const lastEventId = (await getEvents()).at(-1)?.id ?? 0;
-    sendOrderState(openStream(res, id), order, lastEventId);
+    const events = await getEvents();
+    const client = openStream(res, id);
+    if (lastEventId === null) {
+      sendOrderState(client, order, events.at(-1)?.id ?? 0);
+    } else {
+      replay(client, events, lastEventId);
+    }
   });
 });
