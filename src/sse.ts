@@ -24,6 +24,7 @@ type EventDraft = Omit<OrderEvent, "id" | "at"> | Omit<StockEvent, "id" | "at">;
 
 type Client = {
   res: Response;
+  orderId: Order["id"] | null;
 };
 
 const clients = new Set<Client>();
@@ -34,26 +35,45 @@ export function subscriberCount(): number {
   return clients.size;
 }
 
-export function openStream(res: Response): Client {
+function describe(client: Client): string {
+  return client.orderId === null ? "flux global" : `commande ${client.orderId}`;
+}
+
+export function openStream(res: Response, orderId: Order["id"] | null = null): Client {
   res.writeHead(200, {
     "Content-Type": "text/event-stream",
     "Cache-Control": "no-cache",
     Connection: "keep-alive",
   });
   res.flushHeaders();
-  const client: Client = { res };
+  const client: Client = { res, orderId };
   clients.add(client);
-  console.log(`[SSE] abonné connecté, ${clients.size} au total`);
+  console.log(`[SSE] abonné connecté (${describe(client)}), ${clients.size} au total`);
   res.on("close", () => {
     clients.delete(client);
-    console.log(`[SSE] abonné retiré, ${clients.size} au total`);
+    console.log(`[SSE] abonné retiré (${describe(client)}), ${clients.size} au total`);
   });
   return client;
 }
 
+function accepts(client: Client, event: ServerEvent): boolean {
+  if (client.orderId === null) {
+    return true;
+  }
+  return event.event !== "stock-updated" && event.orderId === client.orderId;
+}
+
+function write(client: Client, event: string, data: unknown, id?: number): void {
+  const idLine = id === undefined ? "" : `id: ${id}\n`;
+  client.res.write(`${idLine}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+}
+
 function send(client: Client, event: ServerEvent): void {
-  const data = JSON.stringify({ ...event.data, at: event.at });
-  client.res.write(`id: ${event.id}\nevent: ${event.event}\ndata: ${data}\n\n`);
+  write(client, event.event, { ...event.data, orderId: event.orderId, at: event.at }, event.id);
+}
+
+export function sendOrderState(client: Client, order: Order, lastEventId: number): void {
+  write(client, "order-state", { order }, lastEventId);
 }
 
 export async function publish(draft: EventDraft): Promise<ServerEvent> {
@@ -61,7 +81,9 @@ export async function publish(draft: EventDraft): Promise<ServerEvent> {
   const event: ServerEvent = { ...draft, id: (events.at(-1)?.id ?? 0) + 1, at: new Date().toISOString() };
   await db.push("/events[]", event);
   for (const client of clients) {
-    send(client, event);
+    if (accepts(client, event)) {
+      send(client, event);
+    }
   }
   return event;
 }
