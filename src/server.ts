@@ -1,5 +1,9 @@
 import path from "node:path";
 import express from "express";
+import { apiNotFound, errorHandler } from "./errors";
+import { ordersRouter } from "./routes/orders";
+import { productsRouter } from "./routes/products";
+import { usersRouter } from "./routes/users";
 import { seed } from "./seed";
 
 const PORT = Number(process.env.PORT ?? 3000);
@@ -12,6 +16,12 @@ app.use(express.static(path.join(__dirname, "..", "public")));
 app.get("/api/health", (_req, res) => {
   res.json({ status: "ok" });
 });
+
+app.use("/api/users", usersRouter);
+app.use("/api/products", productsRouter);
+app.use("/api/orders", ordersRouter);
+app.use("/api", apiNotFound);
+app.use(errorHandler);
 
 async function start(): Promise<void> {
   await seed();

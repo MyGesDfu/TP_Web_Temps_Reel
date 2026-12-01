@@ -8,7 +8,7 @@ fs.mkdirSync(dataDir, { recursive: true });
 
 export const db = new JsonDB(new Config(path.join(dataDir, "db.json"), false, true, "/"));
 
-type Collections = {
+export type Collections = {
   users: User;
   products: Product;
   orders: Order;
