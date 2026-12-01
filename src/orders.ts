@@ -1,6 +1,6 @@
 import { exclusive, findOrder, findProduct, findUser, getOrders, saveOrder, saveProduct } from "./db";
 import { HttpError } from "./errors";
-import { publish } from "./sse";
+import { getEvents, publish } from "./sse";
 import type { Order, Product, Status } from "./types";
 import type { OrderInput } from "./validation";
 
@@ -15,6 +15,41 @@ const NEXT_STATUS: Partial<Record<Status, Status>> = {
   preparing: "shipped",
   shipped: "delivered",
 };
+
+export const DELIVERY_DELAY_MS = 20_000;
+
+const deliveries = new Map<Order["id"], NodeJS.Timeout>();
+
+function cancelDelivery(orderId: Order["id"]): void {
+  clearTimeout(deliveries.get(orderId));
+  deliveries.delete(orderId);
+}
+
+function scheduleDelivery(orderId: Order["id"], delay = DELIVERY_DELAY_MS): void {
+  cancelDelivery(orderId);
+  const timer = setTimeout(() => {
+    deliveries.delete(orderId);
+    changeStatus(orderId, "delivered")
+      .then(() => console.log(`Commande ${orderId} livrée automatiquement`))
+      .catch((error: unknown) => console.error(`Livraison de la commande ${orderId} impossible`, error));
+  }, delay);
+  deliveries.set(orderId, timer);
+}
+
+export async function resumeDeliveries(): Promise<void> {
+  const events = await getEvents();
+  const shippedOrders = (await getOrders()).filter((order) => order.status === "shipped");
+  for (const order of shippedOrders) {
+    const shippedEvent = events
+      .filter((event) => event.orderId === order.id && event.event === "order-status-changed")
+      .at(-1);
+    const elapsed = shippedEvent ? Date.now() - Date.parse(shippedEvent.at) : 0;
+    scheduleDelivery(order.id, Math.max(0, DELIVERY_DELAY_MS - elapsed));
+  }
+  if (shippedOrders.length > 0) {
+    console.log(`${shippedOrders.length} livraison(s) reprogrammée(s)`);
+  }
+}
 
 export function createOrder(input: OrderInput): Promise<Order> {
   return exclusive(async () => {
@@ -79,6 +114,11 @@ export function changeStatus(id: number, target: Status): Promise<Order> {
     if (target !== "cancelled") {
       await saveOrder(updated);
       await publish({ event: "order-status-changed", orderId: id, data: { order: updated, previousStatus: order.status } });
+      if (target === "shipped") {
+        scheduleDelivery(id);
+      } else {
+        cancelDelivery(id);
+      }
       return updated;
     }
     const product = await findProduct(order.productId);
