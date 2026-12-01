@@ -26,6 +26,7 @@ export function seed(): Promise<void> {
       await store("products", product);
     }
     await db.push("/orders", {}, true);
+    await db.push("/events", [], true);
     await db.push("/counters", { orders: 0, events: 0 }, true);
     console.log("Base initialisée avec les utilisateurs et produits de départ");
   });

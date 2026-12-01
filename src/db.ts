@@ -35,16 +35,23 @@ export function exclusive<T>(task: () => Promise<T>): Promise<T> {
   return mutex.run(task);
 }
 
-export function transaction<T>(task: () => Promise<T>): Promise<T> {
+export type Transaction = {
+  afterCommit(callback: () => void): void;
+};
+
+export function transaction<T>(task: (tx: Transaction) => Promise<T>): Promise<T> {
   return mutex.run(async () => {
+    const callbacks: Array<() => void> = [];
+    let result: T;
     try {
-      const result = await task();
+      result = await task({ afterCommit: (callback) => callbacks.push(callback) });
       await db.save();
-      return result;
     } catch (error) {
       await db.reload();
       throw error;
     }
+    callbacks.forEach((callback) => callback());
+    return result;
   });
 }
 
