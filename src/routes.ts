@@ -13,9 +13,14 @@ import {
   sendOrderState,
   subscriberCount,
 } from "./sse";
-import { parseId, parseOrderInput, parseStatusInput } from "./validation";
+import { parseId, parseOrderInput, parseStatus } from "./validation";
 
 export const api = Router();
+
+function orNotFound<T>(value: T | undefined, what: string): T {
+  if (value === undefined) throw new HttpError(404, `${what} introuvable`);
+  return value;
+}
 
 api.get("/health", (_req, res) => {
   res.json({ status: "ok", subscribers: subscriberCount() });
@@ -26,12 +31,7 @@ api.get("/users", async (_req, res) => {
 });
 
 api.get("/users/:id", async (req, res) => {
-  const id = parseId(req.params.id);
-  const user = await findUser(id);
-  if (!user) {
-    throw new HttpError(404, `Utilisateur ${id} introuvable`);
-  }
-  res.json(user);
+  res.json(orNotFound(await findUser(parseId(req.params.id)), "Utilisateur"));
 });
 
 api.get("/products", async (_req, res) => {
@@ -39,12 +39,7 @@ api.get("/products", async (_req, res) => {
 });
 
 api.get("/products/:id", async (req, res) => {
-  const id = parseId(req.params.id);
-  const product = await findProduct(id);
-  if (!product) {
-    throw new HttpError(404, `Produit ${id} introuvable`);
-  }
-  res.json(product);
+  res.json(orNotFound(await findProduct(parseId(req.params.id)), "Produit"));
 });
 
 api.get("/orders", async (_req, res) => {
@@ -52,12 +47,7 @@ api.get("/orders", async (_req, res) => {
 });
 
 api.get("/orders/:id", async (req, res) => {
-  const id = parseId(req.params.id);
-  const order = await findOrder(id);
-  if (!order) {
-    throw new HttpError(404, `Commande ${id} introuvable`);
-  }
-  res.json(order);
+  res.json(orNotFound(await findOrder(parseId(req.params.id)), "Commande"));
 });
 
 api.post("/orders", async (req, res) => {
@@ -66,43 +56,36 @@ api.post("/orders", async (req, res) => {
 });
 
 api.patch("/orders/:id", async (req, res) => {
-  const id = parseId(req.params.id);
-  const target = parseStatusInput(req.body);
-  res.json(await changeStatus(id, target));
+  res.json(await changeStatus(parseId(req.params.id), parseStatus(req.body)));
 });
 
 api.get("/events", async (req, res) => {
-  const lastEventId = lastEventIdOf(req);
+  const lastId = lastEventIdOf(req);
   await exclusive(async () => {
-    const events = await getEvents();
     const client = openStream(res);
-    if (lastEventId !== null) {
-      missedEvents(events, lastEventId, null).forEach((event) => send(client, event));
+    if (lastId !== null) {
+      missedEvents(await getEvents(), lastId, null).forEach((event) => send(client, event));
     }
   });
 });
 
 api.get("/orders/:id/events", async (req, res) => {
   const id = parseId(req.params.id);
-  const lastEventId = lastEventIdOf(req);
+  const lastId = lastEventIdOf(req);
+
   await exclusive(async () => {
-    const order = await findOrder(id);
-    if (!order) {
-      throw new HttpError(404, `Commande ${id} introuvable`);
-    }
+    const order = orNotFound(await findOrder(id), "Commande");
     const events = await getEvents();
-    const missed = lastEventId === null ? [] : missedEvents(events, lastEventId, id);
-    if (lastEventId !== null && missed.length === 0 && isFinal(order)) {
+    const missed = lastId === null ? [] : missedEvents(events, lastId, id);
+
+    if (lastId !== null && missed.length === 0 && isFinal(order)) {
       res.status(204).end();
       return;
     }
+
     const client = openStream(res, id);
-    if (lastEventId === null) {
-      sendOrderState(client, order, events.at(-1)?.id ?? 0);
-    }
+    if (lastId === null) sendOrderState(client, order, events.at(-1)?.id ?? 0);
     missed.forEach((event) => send(client, event));
-    if (isFinal(order)) {
-      closeStream(client);
-    }
+    if (isFinal(order)) closeStream(client);
   });
 });
