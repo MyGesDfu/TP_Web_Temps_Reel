@@ -1,0 +1,12 @@
+services:
+  app:
+    build: .
+    container_name: suivi-commandes
+    ports:
+      - "3000:3000"
+    volumes:
+      - db-data:/app/data
+    restart: unless-stopped
+
+volumes:
+  db-data:
