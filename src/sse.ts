@@ -56,19 +56,35 @@ export function openStream(res: Response, orderId: Order["id"] | null = null): C
   return client;
 }
 
-function accepts(client: Client, event: ServerEvent): boolean {
-  if (client.orderId === null) {
+function accepts(orderId: Order["id"] | null, event: ServerEvent): boolean {
+  if (orderId === null) {
     return true;
   }
-  return event.event !== "stock-updated" && event.orderId === client.orderId;
+  return event.event !== "stock-updated" && event.orderId === orderId;
+}
+
+export function isFinal(order: Order): boolean {
+  return order.status === "delivered" || order.status === "cancelled";
+}
+
+function endsStream(client: Client, event: ServerEvent): boolean {
+  return client.orderId !== null && event.event !== "stock-updated" && isFinal(event.data.order);
+}
+
+export function closeStream(client: Client): void {
+  clients.delete(client);
+  client.res.end();
 }
 
 function write(client: Client, event: string, data: unknown, id?: number): void {
+  if (client.res.writableEnded) {
+    return;
+  }
   const idLine = id === undefined ? "" : `id: ${id}\n`;
   client.res.write(`${idLine}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 }
 
-function send(client: Client, event: ServerEvent): void {
+export function send(client: Client, event: ServerEvent): void {
   write(client, event.event, { ...event.data, orderId: event.orderId, at: event.at }, event.id);
 }
 
@@ -82,12 +98,8 @@ export function lastEventIdOf(req: Request): number | null {
   return header !== undefined && Number.isInteger(id) && id >= 0 ? id : null;
 }
 
-export function replay(client: Client, events: ServerEvent[], afterId: number): number {
-  const missed = events.filter((event) => event.id > afterId && accepts(client, event));
-  for (const event of missed) {
-    send(client, event);
-  }
-  return missed.length;
+export function missedEvents(events: ServerEvent[], afterId: number, orderId: Order["id"] | null): ServerEvent[] {
+  return events.filter((event) => event.id > afterId && accepts(orderId, event));
 }
 
 export async function publish(draft: EventDraft): Promise<ServerEvent> {
@@ -95,8 +107,11 @@ export async function publish(draft: EventDraft): Promise<ServerEvent> {
   const event: ServerEvent = { ...draft, id: (events.at(-1)?.id ?? 0) + 1, at: new Date().toISOString() };
   await db.push("/events[]", event);
   for (const client of clients) {
-    if (accepts(client, event)) {
+    if (accepts(client.orderId, event)) {
       send(client, event);
+      if (endsStream(client, event)) {
+        closeStream(client);
+      }
     }
   }
   return event;

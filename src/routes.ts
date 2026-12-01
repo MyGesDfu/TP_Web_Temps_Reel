@@ -2,7 +2,17 @@ import { Router } from "express";
 import { exclusive, findOrder, findProduct, findUser, getOrders, getProducts, getUsers } from "./db";
 import { HttpError } from "./errors";
 import { changeStatus, createOrder } from "./orders";
-import { getEvents, lastEventIdOf, openStream, replay, sendOrderState, subscriberCount } from "./sse";
+import {
+  closeStream,
+  getEvents,
+  isFinal,
+  lastEventIdOf,
+  missedEvents,
+  openStream,
+  send,
+  sendOrderState,
+  subscriberCount,
+} from "./sse";
 import { parseId, parseOrderInput, parseStatusInput } from "./validation";
 
 export const api = Router();
@@ -67,7 +77,7 @@ api.get("/events", async (req, res) => {
     const events = await getEvents();
     const client = openStream(res);
     if (lastEventId !== null) {
-      replay(client, events, lastEventId);
+      missedEvents(events, lastEventId, null).forEach((event) => send(client, event));
     }
   });
 });
@@ -81,11 +91,18 @@ api.get("/orders/:id/events", async (req, res) => {
       throw new HttpError(404, `Commande ${id} introuvable`);
     }
     const events = await getEvents();
+    const missed = lastEventId === null ? [] : missedEvents(events, lastEventId, id);
+    if (lastEventId !== null && missed.length === 0 && isFinal(order)) {
+      res.status(204).end();
+      return;
+    }
     const client = openStream(res, id);
     if (lastEventId === null) {
       sendOrderState(client, order, events.at(-1)?.id ?? 0);
-    } else {
-      replay(client, events, lastEventId);
+    }
+    missed.forEach((event) => send(client, event));
+    if (isFinal(order)) {
+      closeStream(client);
     }
   });
 });

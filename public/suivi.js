@@ -10,6 +10,11 @@ const source = new EventSource(`/api/orders/${id}/events`);
 function update(order) {
   $("#status").textContent = LABELS[order.status];
   $("#history").insertAdjacentHTML("afterbegin", `<li>${new Date().toLocaleTimeString()} ${LABELS[order.status]}</li>`);
+
+  if (order.status === "delivered" || order.status === "cancelled") {
+    source.close();
+    $("#connection").textContent = "terminé";
+  }
 }
 
 source.onopen = () => ($("#connection").textContent = "connecté");
