@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <title>Boutique</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <h1>Boutique</h1>
+    <p>Flux : <span id="connection">connexion…</span></p>
+
+    <h2>Stock</h2>
+    <ul id="products"></ul>
+
+    <h2>Nouvelle commande</h2>
+    <form id="order-form">
+      <select name="userId" id="user-select"></select>
+      <select name="productId" id="product-select"></select>
+      <input name="quantity" type="number" min="1" value="1" />
+      <button>Commander</button>
+    </form>
+    <p id="error" class="error"></p>
+
+    <h2>Commandes</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>N°</th>
+          <th>Client</th>
+          <th>Produit</th>
+          <th>Qté</th>
+          <th>Statut</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody id="orders"></tbody>
+    </table>
+
+    <h2>Événements reçus</h2>
+    <ul id="log"></ul>
+
+    <script src="app.js"></script>
+  </body>
+</html>
