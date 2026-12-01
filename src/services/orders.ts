@@ -1,50 +1,20 @@
 import { nextId, store, transaction } from "../db";
 import { HttpError } from "../errors";
 import { findOrFail } from "../lookup";
-import type { Order } from "../types";
+import type { Order, Status } from "../types";
+import type { OrderInput } from "../validation";
 
-export type OrderInput = {
-  userId: number;
-  productId: number;
-  quantity: number;
+export const STATUS_LABELS: Record<Status, string> = {
+  preparing: "en préparation",
+  shipped: "expédiée",
+  delivered: "livrée",
+  cancelled: "annulée",
 };
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isPositiveInteger(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
-}
-
-export function parseOrderInput(body: unknown): OrderInput {
-  if (!isRecord(body)) {
-    throw new HttpError(400, "Corps JSON attendu : { userId, productId, quantity }");
-  }
-  const missing: string[] = [];
-  const invalid: string[] = [];
-  const read = (field: keyof OrderInput): number => {
-    const value = body[field];
-    if (value === undefined || value === null) {
-      missing.push(field);
-    } else if (!isPositiveInteger(value)) {
-      invalid.push(field);
-    }
-    return isPositiveInteger(value) ? value : 0;
-  };
-  const input: OrderInput = {
-    userId: read("userId"),
-    productId: read("productId"),
-    quantity: read("quantity"),
-  };
-  if (missing.length > 0) {
-    throw new HttpError(400, `Champ(s) manquant(s) : ${missing.join(", ")}`);
-  }
-  if (invalid.length > 0) {
-    throw new HttpError(400, `Champ(s) invalide(s) : ${invalid.join(", ")} (entier strictement positif attendu)`);
-  }
-  return input;
-}
+const NEXT_STATUS: Partial<Record<Status, Status>> = {
+  preparing: "shipped",
+  shipped: "delivered",
+};
 
 export function createOrder(input: OrderInput): Promise<Order> {
   return transaction(async () => {
@@ -67,5 +37,38 @@ export function createOrder(input: OrderInput): Promise<Order> {
     await store("products", { ...product, stock: product.stock - input.quantity });
     await store("orders", order);
     return order;
+  });
+}
+
+function assertTransition(order: Order, target: Status): void {
+  const current = STATUS_LABELS[order.status];
+  if (order.status === target) {
+    throw new HttpError(409, `La commande ${order.id} est déjà ${current}`);
+  }
+  if (target === "cancelled") {
+    if (order.status !== "preparing") {
+      throw new HttpError(409, `La commande ${order.id} est ${current} : elle ne peut plus être annulée`);
+    }
+    return;
+  }
+  if (NEXT_STATUS[order.status] !== target) {
+    throw new HttpError(
+      409,
+      `Transition interdite : ${current} → ${STATUS_LABELS[target]} (une étape à la fois, sans retour en arrière)`,
+    );
+  }
+}
+
+export function updateOrderStatus(id: number, target: Status): Promise<Order> {
+  return transaction(async () => {
+    const order = await findOrFail("orders", id);
+    assertTransition(order, target);
+    if (target === "cancelled") {
+      const product = await findOrFail("products", order.productId);
+      await store("products", { ...product, stock: product.stock + order.quantity });
+    }
+    const updated: Order = { ...order, status: target };
+    await store("orders", updated);
+    return updated;
   });
 }
