@@ -13,6 +13,14 @@ function isPositiveInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
 
+export function parseId(value: string): number {
+  const id = Number(value);
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(id) || id <= 0) {
+    throw new HttpError(400, "Identifiant invalide : entier positif attendu");
+  }
+  return id;
+}
+
 export function isStatus(value: unknown): value is Status {
   return STATUSES.some((status) => status === value);
 }

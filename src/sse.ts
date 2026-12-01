@@ -1,80 +1,67 @@
 import type { Response } from "express";
-import type { ServerEvent } from "./events";
+import { db } from "./db";
+import type { Order, Product, Status } from "./types";
 
-export type EventFilter = (event: ServerEvent) => boolean;
-
-export class SseStream {
-  private open = true;
-
-  constructor(private readonly res: Response) {
-    res.status(200).set({
-      "Content-Type": "text/event-stream; charset=utf-8",
-      "Cache-Control": "no-cache, no-transform",
-      Connection: "keep-alive",
-      "X-Accel-Buffering": "no",
-    });
-    res.flushHeaders();
-    res.on("close", () => {
-      this.open = false;
-    });
-  }
-
-  comment(text: string): void {
-    this.write(`: ${text}\n\n`);
-  }
-
-  send(name: string, data: unknown, id?: number): void {
-    const idLine = id === undefined ? "" : `id: ${id}\n`;
-    this.write(`${idLine}event: ${name}\ndata: ${JSON.stringify(data)}\n\n`);
-  }
-
-  sendEvent(event: ServerEvent): void {
-    this.send(event.type, { at: event.at, ...event.data }, event.id);
-  }
-
-  end(): void {
-    if (this.open) {
-      this.open = false;
-      this.res.end();
-    }
-  }
-
-  private write(chunk: string): void {
-    if (this.open) {
-      this.res.write(chunk);
-    }
-  }
-}
-
-type Subscriber = {
+export type OrderEvent = {
   id: number;
-  label: string;
-  stream: SseStream;
-  accepts: EventFilter;
+  event: "order-created" | "order-status-changed" | "order-cancelled";
+  orderId: Order["id"];
+  at: string;
+  data: { order: Order; previousStatus: Status | null };
 };
 
-const subscribers = new Set<Subscriber>();
-let lastSubscriberId = 0;
+export type StockEvent = {
+  id: number;
+  event: "stock-updated";
+  orderId: Order["id"];
+  at: string;
+  data: { product: Product; delta: number };
+};
 
-export function subscribe(res: Response, label: string, accepts: EventFilter): SseStream {
-  const subscriber: Subscriber = { id: ++lastSubscriberId, label, stream: new SseStream(res), accepts };
-  subscribers.add(subscriber);
-  console.log(`[SSE] abonné #${subscriber.id} (${label}) connecté, ${subscribers.size} abonné(s)`);
-  res.on("close", () => {
-    subscribers.delete(subscriber);
-    console.log(`[SSE] abonné #${subscriber.id} (${label}) retiré, ${subscribers.size} abonné(s)`);
-  });
-  return subscriber.stream;
-}
+export type ServerEvent = OrderEvent | StockEvent;
 
-export function broadcast(event: ServerEvent): void {
-  for (const { stream, accepts } of subscribers) {
-    if (accepts(event)) {
-      stream.sendEvent(event);
-    }
-  }
-}
+type EventDraft = Omit<OrderEvent, "id" | "at"> | Omit<StockEvent, "id" | "at">;
+
+type Client = {
+  res: Response;
+};
+
+const clients = new Set<Client>();
+
+export const getEvents = (): Promise<ServerEvent[]> => db.getObject<ServerEvent[]>("/events");
 
 export function subscriberCount(): number {
-  return subscribers.size;
+  return clients.size;
+}
+
+export function openStream(res: Response): Client {
+  res.writeHead(200, {
+    "Content-Type": "text/event-stream",
+    "Cache-Control": "no-cache",
+    Connection: "keep-alive",
+  });
+  res.flushHeaders();
+  const client: Client = { res };
+  clients.add(client);
+  console.log(`[SSE] abonné connecté, ${clients.size} au total`);
+  res.on("close", () => {
+    clients.delete(client);
+    console.log(`[SSE] abonné retiré, ${clients.size} au total`);
+  });
+  return client;
+}
+
+function send(client: Client, event: ServerEvent): void {
+  const data = JSON.stringify({ ...event.data, at: event.at });
+  client.res.write(`id: ${event.id}\nevent: ${event.event}\ndata: ${data}\n\n`);
+}
+
+export async function publish(draft: EventDraft): Promise<ServerEvent> {
+  const events = await getEvents();
+  const event: ServerEvent = { ...draft, id: (events.at(-1)?.id ?? 0) + 1, at: new Date().toISOString() };
+  await db.push("/events[]", event);
+  for (const client of clients) {
+    send(client, event);
+  }
+  return event;
 }
