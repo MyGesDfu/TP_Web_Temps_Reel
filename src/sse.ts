@@ -39,17 +39,24 @@ function describe(client: Client): string {
   return client.orderId === null ? "flux global" : `commande ${client.orderId}`;
 }
 
+export const RETRY_DELAY_MS = 5_000;
+export const HEARTBEAT_INTERVAL_MS = 15_000;
+
 export function openStream(res: Response, orderId: Order["id"] | null = null): Client {
   res.writeHead(200, {
     "Content-Type": "text/event-stream",
     "Cache-Control": "no-cache",
     Connection: "keep-alive",
+    "X-Accel-Buffering": "no",
   });
   res.flushHeaders();
+  res.write(`retry: ${RETRY_DELAY_MS}\n\n`);
+  const heartbeat = setInterval(() => res.write(": ping\n\n"), HEARTBEAT_INTERVAL_MS);
   const client: Client = { res, orderId };
   clients.add(client);
   console.log(`[SSE] abonné connecté (${describe(client)}), ${clients.size} au total`);
   res.on("close", () => {
+    clearInterval(heartbeat);
     clients.delete(client);
     console.log(`[SSE] abonné retiré (${describe(client)}), ${clients.size} au total`);
   });
